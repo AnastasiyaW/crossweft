@@ -89,7 +89,8 @@ smoke test can read `--json` to know what to press and which request to expect.
 | Flag | Meaning |
 |---|---|
 | `id` | one `ui_actions` id (bare or `ui:<id>`) |
-| `--json` | machine-readable output |
+| `--json` | machine-readable output; each control also carries `help` (its help section, summary and attest state) |
+| `--map FILE` | write the button map as Markdown to FILE (`-` = stdout): per control what its help says it does, the code that takes it, the help section, and whether help and code still agree with the last `attest --ui` |
 
 ```bash
 crossweft actions

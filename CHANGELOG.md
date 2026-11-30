@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 (2026-11-30)
+
+- `crossweft actions --map FILE` writes the button map: per control what its help
+  says it does, the code that takes it, the help section and whether the two still
+  agree with the last `attest --ui`. `actions --json` carries the same `help` per
+  control. A `docs` block may name a `summary` regex (one group) for the line that
+  says what the control does. See docs/model-reference.md, «Button map».
+
 ## 0.7.0 (2026-11-24)
 
 - `crossweft validators`: a normal run that exits 2 ("could not check here") is

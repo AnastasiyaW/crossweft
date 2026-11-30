@@ -168,6 +168,10 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Example: crossweft actions --json ui:admin-buttons")
     actions.add_argument("id", nargs="?", help="one ui_actions id (bare or ui:<id>)")
     actions.add_argument("--json", action="store_true", help="machine-readable output")
+    actions.add_argument("--map", metavar="FILE",
+                         help="write the button map (Markdown: what each control does by its "
+                              "help, the code, the help section, the attest state) to FILE; "
+                              "'-' prints it")
 
     fb = sub.add_parser("fallbacks", help="map every place the code carries on after a failure, "
                                           "and the owner's decision on each",
@@ -464,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     if command == "show":
         return engine.run_show(cfg, args.id)
     if command == "actions":
-        return engine.run_actions(cfg, args.id, as_json=args.json)
+        return engine.run_actions(cfg, args.id, as_json=args.json, map_out=args.map)
     if command == "fallbacks":
         if args.action is None:
             return engine.run_fallbacks(cfg, args.status, as_json=args.json, markdown=args.md)

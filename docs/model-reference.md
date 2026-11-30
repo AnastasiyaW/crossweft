@@ -323,6 +323,21 @@ its own and is not checked; a helper the handler calls lies outside its segment,
 a change there is not seen -- put the helper in a hop, or a `pair`, if its
 behaviour is what the help describes.
 
+**Button map.** `crossweft actions --map FILE` writes one Markdown table per
+ui_action: each control, what its help says it does, the chain of names that takes
+it and where the last one lives, whether it reaches a handler (or is allowed
+without one), its help section (`file:line`) and whether code and help still agree
+with the last attestation. `--map -` prints it; `actions --json` carries the same
+help per control (`help: {path, line, title, summary, state, attested_on}`). Commit
+the file and regenerate it in CI to keep a readable list of every button next to the
+code. What it does is the section's first sentence, or the first group of an
+optional `summary` regex when the help keeps it on its own line:
+
+```json
+"docs": {"label": "admin help", "paths": ["docs/help.md"],
+         "regex": "^##.*\\{#([a-z-]+)\\}", "summary": "^Does:\\s*(.+)$"}
+```
+
 ## Anchors
 
 `{"path": "server/main.go", "find": "type Order struct"}` or
