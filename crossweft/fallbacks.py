@@ -772,14 +772,14 @@ def match(sites: list[Site], entries: list[dict]) -> Match:
     return Match(by_entry, unregistered, unknown, changed)
 
 
-def sign(entry: dict, key: Path) -> str:
-    """An SSH signature over the decision (`signed_text`) with the owner's key."""
+def sign(entry: dict, key: Path, namespace: str = SIGN_NAMESPACE, text: str | None = None) -> str:
+    """An SSH signature over the decision (`signed_text`, or `text`) with the owner's key."""
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         message = Path(tmp) / "decision"
-        message.write_bytes(signed_text(entry).encode("utf-8"))
-        done = subprocess.run(["ssh-keygen", "-Y", "sign", "-n", SIGN_NAMESPACE, "-f", str(key),
+        message.write_bytes((signed_text(entry) if text is None else text).encode("utf-8"))
+        done = subprocess.run(["ssh-keygen", "-Y", "sign", "-n", namespace, "-f", str(key),
                                str(message)], capture_output=True)
         if done.returncode != 0:
             raise RegistryError("ssh-keygen could not sign: "
@@ -787,7 +787,8 @@ def sign(entry: dict, key: Path) -> str:
         return (Path(tmp) / "decision.sig").read_text(encoding="ascii")
 
 
-def verify(entry: dict, signers: Path) -> str | None:
+def verify(entry: dict, signers: Path, namespace: str = SIGN_NAMESPACE,
+           text: str | None = None) -> str | None:
     """None when `entry["sig"]` is the owner's signature over this decision, else why not."""
     import subprocess
     import tempfile
@@ -796,8 +797,9 @@ def verify(entry: dict, signers: Path) -> str | None:
         sig.write_text(entry["sig"], encoding="ascii")
         try:
             done = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers),
-                                   "-I", SIGNER_IDENTITY, "-n", SIGN_NAMESPACE, "-s", str(sig)],
-                                  input=signed_text(entry).encode("utf-8"), capture_output=True,
+                                   "-I", SIGNER_IDENTITY, "-n", namespace, "-s", str(sig)],
+                                  input=(signed_text(entry) if text is None else text).encode("utf-8"),
+                                  capture_output=True,
                                   timeout=60)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return f"cannot be verified: ssh-keygen did not run ({exc})"

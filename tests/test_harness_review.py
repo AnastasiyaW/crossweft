@@ -612,6 +612,14 @@ class AgentsPreservesAndIsIdempotent(DemoCase):
         before = path.read_bytes()
         path.chmod(0o444)
         try:
+            try:
+                with path.open("ab"):
+                    pass
+            except PermissionError:
+                pass
+            else:
+                # root (the org CI runner) and some filesystems ignore the read-only bit
+                self.skipTest("a read-only file is still writable here")
             code, out = self.agents()
         finally:
             path.chmod(0o644)

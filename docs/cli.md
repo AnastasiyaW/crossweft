@@ -97,6 +97,15 @@ crossweft actions
 crossweft actions --json ui:admin-buttons
 ```
 
+## `crossweft contracts`
+
+Compares the claims of the tree (see [contracts.md](contracts.md)) with the base commit
+and lists every weakening with its decision. Exit `0` when every one is approved, `1`
+when one is not (or a document is invalid), `2` when the base could not be found.
+`propose <path#pointer>... | --all --reason ...` registers them for the owner;
+`decide <id> approve|reject --reason ... --by ...` records the decision, signed when
+`contracts.signers` is set. `--base REF` overrides `contracts.base`; `--json` for tools.
+
 ## `crossweft fallbacks`
 
 Lists every place in `fallbacks.include` where the code carries on after a

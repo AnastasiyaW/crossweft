@@ -97,7 +97,7 @@ fails again.
 ## Install
 
 ```bash
-python -m pip install "git+https://github.com/AnastasiyaW/crossweft.git@v0.8.0"
+python -m pip install "git+https://github.com/AnastasiyaW/crossweft.git@v0.9.0"
 ```
 
 Requires Python 3.9+ and Git. This release is distributed from GitHub. The
@@ -178,7 +178,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: AnastasiyaW/crossweft@<release commit>  # v0.8.0
+      - uses: AnastasiyaW/crossweft@<release commit>  # v0.9.0
 ```
 
 Pin the release commit shown on the [release page](https://github.com/AnastasiyaW/crossweft/releases/latest):
@@ -193,7 +193,7 @@ release tags here are immutable, but a commit cannot move at all.
 ## Five minutes on the demo
 
 ```bash
-git clone --branch v0.8.0 --depth 1 https://github.com/AnastasiyaW/crossweft
+git clone --branch v0.9.0 --depth 1 https://github.com/AnastasiyaW/crossweft
 cd crossweft
 python -m pip install -e .
 cd examples/polyglot-shop && crossweft check
@@ -336,7 +336,7 @@ missing. Details: [docs/agents.md](docs/agents.md).
 
 Then put it where the rest of the work happens:
 
-- **CI**: `uses: AnastasiyaW/crossweft@<release commit> # v0.8.0` (annotates the
+- **CI**: `uses: AnastasiyaW/crossweft@<release commit> # v0.9.0` (annotates the
   diff; pin the commit like any action, a tag can be moved), the
   `crossweft-check` pre-commit hook, or `crossweft check --format github|json|sarif`
   (SARIF 2.1.0 for GitHub code scanning; recorded findings arrive as suppressed
@@ -359,6 +359,10 @@ Then put it where the rest of the work happens:
   carries on after a failure is checked against `seams/fallbacks.json`, the
   owner's decisions; agents `crossweft fallbacks propose`, the owner
   `decide`s -- see [docs/fallbacks.md](docs/fallbacks.md).
+- **Contracts**: with `contracts` in `crossweft.json`, every weakened claim
+  since the base commit -- a raised tolerance, a changed requires, a dropped
+  ensures, a new assumption -- is red until the owner approves that change;
+  see [docs/contracts.md](docs/contracts.md).
 - **Hazards** (opt-in, `"hazards": {"include": [...]}`): script lines that
   run without an error and still break what another program reads -- see
   [docs/model-reference.md](docs/model-reference.md).
@@ -412,7 +416,7 @@ hand-written seam must declare itself and carry a guard, is what crossweft adds.
 
 ## Status
 
-`0.8.0`, alpha. The engine grew inside a commercial product that spans several
+`0.9.0`, alpha. The engine grew inside a commercial product that spans several
 languages and processes, where one-sided changes kept reaching installs; this
 is its extraction. Built by [HappyIn](https://happyin.ai).
 

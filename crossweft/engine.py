@@ -73,7 +73,7 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from . import fallbacks, harness, hazards, i18n, joints, signals, ui_actions
+from . import contracts, fallbacks, harness, hazards, i18n, joints, signals, ui_actions
 from .scope import scope_hit
 
 SCHEMA_ID = "crossweft.map.v1"
@@ -1078,6 +1078,19 @@ class Config:
     fallbacks_signers: Path | None = None
     fallbacks_stops: list = dataclasses.field(default_factory=list)
     fallbacks_strict: bool = False
+    contracts_include: list = dataclasses.field(default_factory=list)
+    contracts_tolerance_include: list = dataclasses.field(default_factory=list)
+    contracts_tolerance_keys: list = dataclasses.field(default_factory=lambda: ["tolerance"])
+    contracts_literals: list = dataclasses.field(default_factory=list)
+    contracts_kinds: list = dataclasses.field(default_factory=list)
+    contracts_base: str = "origin/main"
+    contracts_registry: Path = Path("seams/contracts.json")
+    contracts_signers: Path | None = None
+
+    @property
+    def contracts_on(self) -> bool:
+        return bool(self.contracts_include or self.contracts_tolerance_include
+                    or self.contracts_literals)
 
     def abs(self, rel: Path) -> Path:
         return self.root / rel
@@ -1089,7 +1102,7 @@ class Config:
 
 CONFIG_KEYS = {"$comment", "model_dir", "output_dir", "lock_file", "viewer_template", "language",
                "requirements", "check_rendered_docs", "agent", "validators", "discover",
-               "joints", "hazards", "feedback", "fallbacks"}
+               "joints", "hazards", "feedback", "fallbacks", "contracts"}
 
 
 MAX_FEEDBACK = 300
@@ -1326,6 +1339,54 @@ def load_config(root: Path) -> Config:
                 isinstance(s, str) and re.fullmatch(r"[A-Za-z_][\w.-]*", s) for s in stops):
             raise ModelError(f"{CONFIG_FILE}: fallbacks.stops must be a list of function names")
         cfg.fallbacks_stops = list(stops)
+    contract_cfg = sub_object("contracts", {"include", "tolerances", "literals", "assumption_kinds",
+                                            "base", "registry", "signers"})
+    if contract_cfg:
+        def cglobs(key: str, value: object) -> list:
+            if not isinstance(value, list) or not all(
+                    isinstance(g, str) and g and not g.startswith(("/", "\\"))
+                    and ".." not in g.split("/") for g in value):
+                raise ModelError(f"{CONFIG_FILE}: contracts.{key} must be a list of "
+                                 "repository-relative globs")
+            return list(value)
+        cfg.contracts_include = cglobs("include", contract_cfg.get("include", []))
+        tolerances = contract_cfg.get("tolerances", {})
+        if not isinstance(tolerances, dict) or set(tolerances) - {"include", "keys"}:
+            raise ModelError(f"{CONFIG_FILE}: contracts.tolerances is {{include, keys}}")
+        cfg.contracts_tolerance_include = cglobs("tolerances.include", tolerances.get("include", []))
+        keys = tolerances.get("keys", ["tolerance"])
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys):
+            raise ModelError(f"{CONFIG_FILE}: contracts.tolerances.keys must be a list of key names")
+        cfg.contracts_tolerance_keys = list(keys)
+        literals = contract_cfg.get("literals", [])
+        if not isinstance(literals, list):
+            raise ModelError(f"{CONFIG_FILE}: contracts.literals must be a list")
+        for rule in literals:
+            problem = contracts.validate_literal_rule(rule)
+            if problem:
+                raise ModelError(f"{CONFIG_FILE}: contracts.literals: {problem}")
+            rel_path("contracts.literals.path", rule["path"])
+        cfg.contracts_literals = [dict(r) for r in literals]
+        kinds = contract_cfg.get("assumption_kinds", [])
+        if not isinstance(kinds, list) or not all(isinstance(k, str) and k for k in kinds):
+            raise ModelError(f"{CONFIG_FILE}: contracts.assumption_kinds must be a list of names")
+        cfg.contracts_kinds = list(kinds)
+        if "base" in contract_cfg:
+            if not isinstance(contract_cfg["base"], str) or not contract_cfg["base"].strip():
+                raise ModelError(f"{CONFIG_FILE}: contracts.base must name a git ref")
+            cfg.contracts_base = contract_cfg["base"].strip()
+        if "registry" in contract_cfg:
+            cfg.contracts_registry = rel_path("contracts.registry", contract_cfg["registry"])
+        if "signers" in contract_cfg:
+            value = contract_cfg["signers"]
+            if not isinstance(value, str) or not value.strip():
+                raise ModelError(f"{CONFIG_FILE}: contracts.signers must be a path")
+            expanded = Path(os.path.expanduser(value))
+            cfg.contracts_signers = expanded if expanded.is_absolute() else \
+                rel_path("contracts.signers", value)
+        if not cfg.contracts_on:
+            raise ModelError(f"{CONFIG_FILE}: contracts names nothing to watch (include, "
+                             "tolerances.include or literals)")
     return cfg
 
 
@@ -4029,6 +4090,89 @@ class Checker:
         self.check_joints()
         self.check_hazards()
         self.check_fallbacks()
+        self.check_contracts()
+
+    def contract_report_build(self, base_ref: str | None = None):
+        """(report, None) or (None, why): the weakened claims of the tree against the base
+        commit, each with its decision."""
+        cfg = self.model.cfg
+        ref = base_ref or os.environ.get("CROSSWEFT_CONTRACTS_BASE") or cfg.contracts_base
+        commit, how = contracts.resolve_base(cfg.root, ref)
+        if commit is None:
+            return None, how
+        try:
+            entries, last_id = contracts.load_registry(cfg.abs(cfg.contracts_registry))
+        except contracts.ContractError as exc:
+            return None, str(exc)
+        settings = contracts.Settings(cfg.contracts_include, cfg.contracts_tolerance_include,
+                                      cfg.contracts_tolerance_keys, cfg.contracts_literals,
+                                      cfg.contracts_kinds, ref)
+
+        def read_head(rel: str):
+            path = cfg.root / rel
+            return path.read_text(encoding="utf-8") if path.is_file() else None
+        try:
+            changes, problems, compared = contracts.collect(cfg.root, settings, commit, read_head)
+        except contracts.ContractError as exc:
+            return None, str(exc)
+        return {"base": commit, "how": how, "ref": ref, "changes": changes,
+                "problems": problems, "compared": compared, "entries": entries,
+                "last_id": last_id}, None
+
+    def check_contracts(self) -> None:
+        """Every weakened contract (crossweft/contracts.py) since the base commit has an
+        approved decision; a proposed or refused one, or none, is red."""
+        cfg = self.model.cfg
+        if not cfg.contracts_on:
+            return
+        self.guards_total += 1
+        self.guards_run += 1
+        registry = cfg.contracts_registry.as_posix()
+        report, error = self.contract_report_build()
+        if report is None:
+            # no base is not "nothing changed": the comparison did not happen
+            self.add("contract-config:base", "contracts", f"contracts were not compared: {error}",
+                     fatal=True, path=CONFIG_FILE)
+            return
+        self.contract_report = report
+        for rel, problem in report["problems"]:
+            self.add(f"contract:invalid:{rel}", "contracts", problem, fatal=True, path=rel)
+        signed = None
+        if cfg.contracts_signers is not None:
+            signers = cfg.contracts_signers if cfg.contracts_signers.is_absolute() \
+                else cfg.abs(cfg.contracts_signers)
+            signed = lambda entry: contracts.verify(entry, signers)  # noqa: E731
+        for change in report["changes"]:
+            entry = contracts.decision_for(change, report["entries"])
+            what = (f"{change.key}: {change.change} ({json.dumps(change.before, ensure_ascii=False)}"
+                    f" -> {json.dumps(change.after, ensure_ascii=False)}) -- {change.why}")
+            if entry is None:
+                self.add(f"contract:weakened:{change.key}", "contracts",
+                         f"{what}. Undo it, or ask the owner: crossweft contracts propose "
+                         f"'{change.key}' --reason '...'", fatal=True, path=change.path)
+            elif entry["status"] == "proposed":
+                self.add(f"contract:undecided:{change.key}", "contracts",
+                         f"{what}. {entry['id']} waits for the owner's decision", fatal=True,
+                         path=change.path)
+            elif entry["status"] == "rejected":
+                self.add(f"contract:rejected:{change.key}", "contracts",
+                         f"{what}. {entry['id']} was refused ({entry['reason']}) -- undo it",
+                         fatal=True, path=change.path)
+            elif signed is not None:
+                problem = signed(entry) if entry.get("sig") else "is not signed"
+                if problem:
+                    self.add(f"contract:unsigned:{change.key}", "contracts",
+                             f"{entry['id']}: the approval {problem}", fatal=True, path=registry)
+        if signed is None and any(e.get("sig") for e in report["entries"]):
+            self.add("contract-config:signing-off", "contracts",
+                     f"{registry} holds signed decisions but contracts.signers is not set",
+                     fatal=True, path=CONFIG_FILE)
+        if signed is None and any(e["status"] != "proposed" for e in report["entries"]):
+            self.info.append("contracts: decisions are not signed (no contracts.signers), so "
+                             "anyone who can edit the registry can approve")
+        self.info.append(f"contracts: {report['compared']} claim file(s) against "
+                         f"{report['base'][:12]} ({report['how']}), "
+                         f"{len(report['changes'])} weakened")
 
     def check_hazards(self) -> None:
         """Built-in hazard rules (crossweft/hazards.py) over the files named by
@@ -5848,6 +5992,131 @@ def run_fallback_decide(cfg: Config, ident: str, verdict: str, reason: str, by: 
             out(f"[ERR] the new signature {problem} against {cfg.fallbacks_signers.as_posix()}")
             return 1
     fallbacks.save_registry(cfg.abs(cfg.fallbacks_registry), entries, report["last_id"])
+    out(f"[OK] {ident} {entry['status']}")
+    return 0
+
+
+def _contract_report(cfg: Config, base: str | None):
+    if not cfg.contracts_on:
+        return None, f"{CONFIG_FILE} declares no contracts -- add \"contracts\": {{\"include\": [...]}}"
+    try:
+        model = load_model(cfg)
+    except ModelError as exc:
+        return None, str(exc)
+    return Checker(model).contract_report_build(base)
+
+
+def run_contracts(cfg: Config, base: str | None = None, as_json: bool = False) -> int:
+    """Weakened contracts since the base: 0 none undecided, 1 some, 2 not compared."""
+    report, error = _contract_report(cfg, base)
+    if report is None:
+        out(f"[ERR] contracts were not compared: {error}")
+        return 2
+    rows = []
+    for change in report["changes"]:
+        entry = contracts.decision_for(change, report["entries"])
+        rows.append({"key": change.key, "path": change.path, "pointer": change.pointer,
+                     "change": change.change, "before": change.before, "after": change.after,
+                     "why": change.why, "decision": entry["id"] if entry else None,
+                     "status": entry["status"] if entry else "undecided"})
+    bad = [r for r in rows if r["status"] != "approved"] or report["problems"]
+    if as_json:
+        print(json.dumps({"ok": not bad, "base": report["base"], "how": report["how"],
+                          "compared": report["compared"], "weakened": rows,
+                          "problems": [{"path": p, "message": m} for p, m in report["problems"]]},
+                         indent=2, ensure_ascii=False))
+    else:
+        for r in rows:
+            out(f"[{r['status']}] {r['key']}  {r['change']}: "
+                f"{json.dumps(r['before'], ensure_ascii=False)} -> "
+                f"{json.dumps(r['after'], ensure_ascii=False)}" +
+                (f"  ({r['decision']})" if r["decision"] else ""))
+            out(f"    {r['why']}")
+        for rel, message in report["problems"]:
+            out(f"[ERR] {rel}: {message}")
+        out(f"contracts: {report['compared']} claim file(s) against {report['base'][:12]} "
+            f"({report['how']}); weakened {len(rows)}, not approved "
+            f"{sum(1 for r in rows if r['status'] != 'approved')}")
+    return 1 if bad else 0
+
+
+def run_contract_propose(cfg: Config, keys: list[str], every: bool, reason: str,
+                         by: str | None, base: str | None = None) -> int:
+    """The agent's step: put weakened claims up for the owner's decision. Nothing it
+    writes is agreed until the owner decides."""
+    report, error = _contract_report(cfg, base)
+    if report is None:
+        out(f"[ERR] contracts were not compared: {error}")
+        return 2
+    if not reason.strip():
+        out("[ERR] --reason must say why the claim has to be weaker")
+        return 2
+    undecided = {c.key: c for c in report["changes"]
+                 if contracts.decision_for(c, report["entries"]) is None}
+    wanted = list(undecided) if every else keys
+    if not wanted:
+        out("[ERR] name weakened claims (path#pointer) or pass --all")
+        return 2
+    entries = [dict(e) for e in report["entries"]]
+    last_id = report["last_id"]
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for key in wanted:
+        change = undecided.get(key)
+        if change is None:
+            out(f"[ERR] {key}: not a weakened claim without a decision (crossweft contracts lists them)")
+            return 1
+        ident = contracts.next_id(last_id)
+        last_id += 1
+        entries.append({"id": ident, "path": change.path, "pointer": change.pointer,
+                        "change": change.change, "before": change.before, "after": change.after,
+                        "digest": change.digest, "reason": reason.strip(), "status": "proposed",
+                        "proposed_by": by or "agent", "at": stamp, "rev": 1})
+        out(f"[OK] proposed {ident} <- {key}")
+    contracts.save_registry(cfg.abs(cfg.contracts_registry), entries, last_id)
+    out("the owner decides: crossweft contracts decide <id> approve|reject --reason '...' --by <name>")
+    return 0
+
+
+def run_contract_decide(cfg: Config, ident: str, verdict: str, reason: str, by: str,
+                        key: str | None) -> int:
+    """The owner's step: approve or reject one proposed weakening; signed when
+    contracts.signers is set."""
+    if verdict not in ("approve", "reject") or not reason.strip() or not by.strip():
+        out("[ERR] decide <id> approve|reject --reason '...' --by <name>")
+        return 2
+    try:
+        entries, last_id = contracts.load_registry(cfg.abs(cfg.contracts_registry))
+    except contracts.ContractError as exc:
+        out(f"[ERR] {exc}")
+        return 2
+    entry = next((e for e in entries if e["id"] == ident), None)
+    if entry is None:
+        out(f"[ERR] no decision {ident}")
+        return 1
+    out(f"{ident}  {entry['path']}#{entry['pointer']}  {entry['change']}: "
+        f"{json.dumps(entry.get('before'), ensure_ascii=False)} -> "
+        f"{json.dumps(entry.get('after'), ensure_ascii=False)}")
+    out(f"  proposed: {entry['reason']} ({entry.get('proposed_by', '?')})")
+    entry.update(status="approved" if verdict == "approve" else "rejected", reason=reason.strip(),
+                 by=by.strip(), rev=entry.get("rev", 0) + 1,
+                 at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    entry.pop("sig", None)
+    if cfg.contracts_signers is not None:
+        if not key:
+            out(f"[ERR] {CONFIG_FILE} sets contracts.signers: sign with --key <the owner's key>")
+            return 2
+        try:
+            entry["sig"] = contracts.sign(entry, Path(key).expanduser())
+        except fallbacks.RegistryError as exc:
+            out(f"[ERR] {exc}")
+            return 1
+        signers = cfg.contracts_signers if cfg.contracts_signers.is_absolute() \
+            else cfg.abs(cfg.contracts_signers)
+        problem = contracts.verify(entry, signers)
+        if problem:
+            out(f"[ERR] the new signature {problem}")
+            return 1
+    contracts.save_registry(cfg.abs(cfg.contracts_registry), entries, last_id)
     out(f"[OK] {ident} {entry['status']}")
     return 0
 

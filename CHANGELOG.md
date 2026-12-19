@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 (2026-12-19)
+
+- `crossweft contracts` and a new check in `crossweft check`: requires, ensures,
+  tolerances and assumptions kept as data (`crossweft.contract.v1` documents,
+  tolerance keys in JSON fixtures, tolerance literals in code) are compared with
+  the base commit, and every weakening is red until the owner approves exactly
+  that change (`contracts propose` / `contracts decide`, signed with
+  `contracts.signers`). A base missing from the clone is reported, never read as
+  "no change". See docs/contracts.md.
+
 ## 0.8.0 (2026-11-30)
 
 - `crossweft actions --map FILE` writes the button map: per control what its help

@@ -196,6 +196,27 @@ def build_parser() -> argparse.ArgumentParser:
                     help="propose: the site's function is a fallback wrapper; list its calls")
     fb.add_argument("--key", help="decide: the owner's SSH key when fallbacks.signers is set")
 
+    ct = sub.add_parser("contracts", help="list every weakened contract (requires, ensures, "
+                                          "tolerance, assumption) since the base, and its decision",
+        description="Without an action: compare the claims of the tree with the base commit "
+                    "(merge base with contracts.base, or HEAD^1 on the base itself) and list each "
+                    "weakening with its decision. `propose` puts them up (the agent's step); "
+                    "`decide` approves or rejects one (the owner's step, signed when "
+                    "contracts.signers is set). `check` fails on every one not approved.",
+        epilog="Examples: crossweft contracts --base origin/master | crossweft contracts propose "
+               "'contracts/x.json#/tolerance/abs' --reason 'measured 3e-6 on ARM' | crossweft "
+               "contracts decide CT-0001 approve --reason 'ok' --by owner")
+    ct.add_argument("action", nargs="?", choices=["propose", "decide"])
+    ct.add_argument("targets", nargs="*", help="propose: path#pointer keys; decide: <id> "
+                                               "approve|reject")
+    ct.add_argument("--base", help="git ref to compare with (default contracts.base, or "
+                                   "$CROSSWEFT_CONTRACTS_BASE)")
+    ct.add_argument("--json", action="store_true", help="machine-readable output")
+    ct.add_argument("--all", action="store_true", help="propose: every undecided weakening")
+    ct.add_argument("--reason", default="", help="why (propose) / the decision's reason (decide)")
+    ct.add_argument("--by", help="who proposes / decides")
+    ct.add_argument("--key", help="decide: the owner's SSH key when contracts.signers is set")
+
     impact = sub.add_parser("impact", help="which seams a change touches, and where the other "
                                            "side of each lives",
         description="List the seams that run through the changed (or given) files, the file "
@@ -479,6 +500,17 @@ def main(argv: list[str] | None = None) -> int:
             engine.out("[ERR] decide <id> approve|reject --reason '...' --by <name>")
             return 2
         return engine.run_fallback_decide(cfg, args.targets[0], args.targets[1], args.reason,
+                                          args.by or "", args.key)
+    if command == "contracts":
+        if args.action is None:
+            return engine.run_contracts(cfg, args.base, as_json=args.json)
+        if args.action == "propose":
+            return engine.run_contract_propose(cfg, args.targets, args.all, args.reason, args.by,
+                                               args.base)
+        if len(args.targets) != 2:
+            engine.out("[ERR] decide <id> approve|reject --reason '...' --by <name>")
+            return 2
+        return engine.run_contract_decide(cfg, args.targets[0], args.targets[1], args.reason,
                                           args.by or "", args.key)
     if command == "impact":
         if args.base and args.paths:
